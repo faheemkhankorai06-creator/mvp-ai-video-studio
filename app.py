@@ -1,118 +1,64 @@
-import gradio as gr
+import streamlit as st
 from huggingface_hub import InferenceClient
-import tempfile
-import os
 
-TITLE = "MVP AI Video Studio"
+st.set_page_config(page_title="MVP AI Video Studio", page_icon="🎬", layout="wide")
+st.title("🎬 MVP AI Video Studio")
+st.caption("Create short videos from text prompts or images.")
+st.info("Video generation requires a compatible Hugging Face Inference Provider, model access, and available quota or credits. Free generation is not guaranteed.")
 
-def make_client(token):
-    token = (token or "").strip()
+with st.sidebar:
+    st.header("Hugging Face access")
+    token = st.text_input("Access token (hf_...)", type="password")
+    st.caption("Create a token at huggingface.co/settings/tokens. Never share it.")
+
+def generate(task, prompt, model, image=None):
     if not token:
-        raise gr.Error("Add your Hugging Face access token first. It is used only for this request.")
-    return InferenceClient(model=None, token=token)
-
-def generate_image_video(image, prompt, token, model):
-    if image is None:
-        raise gr.Error("Upload an image first.")
-    if not (prompt or "").strip():
-        raise gr.Error("Describe the motion you want.")
+        st.error("Enter your Hugging Face access token in the sidebar.")
+        return
+    if not prompt.strip():
+        st.error("Enter a prompt first.")
+        return
     try:
-        client = InferenceClient(token=(token or "").strip())
-        result = client.image_to_video(
-            image=image,
-            prompt=prompt.strip(),
-            model=(model or "").strip() or "Lightricks/LTX-Video",
-        )
-        path = tempfile.mktemp(suffix=".mp4")
+        client = InferenceClient(token=token.strip())
+        with st.spinner("Generating video..."):
+            if task == "image":
+                result = client.image_to_video(image=image, prompt=prompt.strip(), model=model.strip())
+            else:
+                result = client.text_to_video(prompt=prompt.strip(), model=model.strip())
         if isinstance(result, (bytes, bytearray)):
-            with open(path, "wb") as f:
-                f.write(result)
+            video_bytes = bytes(result)
+        elif hasattr(result, "read"):
+            video_bytes = result.read()
         else:
-            result.save(path)
-        return path, "Video generated. Download the MP4 below."
+            st.error("Provider returned an unsupported video response.")
+            return
+        st.success("Video generated!")
+        st.video(video_bytes)
+        st.download_button("⬇️ Download MP4", video_bytes, "mvp-ai-video.mp4", "video/mp4")
     except Exception as e:
-        raise gr.Error("Generation failed: " + str(e)[:700])
+        st.error("Video generation failed.")
+        st.code(str(e)[:1500])
+        st.caption("Check model support, provider access, and your account quota or credits.")
 
-def generate_text_video(prompt, token, model):
-    if not (prompt or "").strip():
-        raise gr.Error("Write a video prompt first.")
-    try:
-        client = InferenceClient(token=(token or "").strip())
-        result = client.text_to_video(
-            prompt=prompt.strip(),
-            model=(model or "").strip() or "Lightricks/LTX-Video",
-        )
-        path = tempfile.mktemp(suffix=".mp4")
-        if isinstance(result, (bytes, bytearray)):
-            with open(path, "wb") as f:
-                f.write(result)
+tab1, tab2 = st.tabs(["🖼️ Image to Video", "✍️ Text to Video"])
+with tab1:
+    st.subheader("Turn an image into a video")
+    uploaded = st.file_uploader("Upload image", type=["png", "jpg", "jpeg", "webp"])
+    if uploaded:
+        st.image(uploaded, use_container_width=True)
+    p1 = st.text_area("Describe the movement", placeholder="A luxury sports car slowly drives forward, cinematic camera movement.")
+    m1 = st.text_input("Model ID", "Lightricks/LTX-Video", key="image_model")
+    if st.button("Generate Image Video", type="primary"):
+        if uploaded is None:
+            st.error("Upload an image first.")
         else:
-            result.save(path)
-        return path, "Video generated. Download the MP4 below."
-    except Exception as e:
-        raise gr.Error("Generation failed: " + str(e)[:700])
+            generate("image", p1, m1, uploaded.getvalue())
+with tab2:
+    st.subheader("Create a video from text")
+    p2 = st.text_area("Describe your video", placeholder="A photorealistic luxury SUV driving on a mountain road at golden hour.")
+    m2 = st.text_input("Model ID", "Lightricks/LTX-Video", key="text_model")
+    if st.button("Generate Text Video", type="primary"):
+        generate("text", p2, m2)
 
-with gr.Blocks(title=TITLE, theme=gr.themes.Soft()) as demo:
-    gr.Markdown(
-        "# 🎬 MVP AI Video Studio\n"
-        "Create short AI videos from an image or a text prompt.\n\n"
-        "**Important:** This Space uses Hugging Face Inference Providers. "
-        "Your account/model access and provider credits or free quota determine whether generation works. "
-        "This app does not run a video model on the Space's free CPU."
-    )
-    with gr.Accordion("Hugging Face access token", open=True):
-        token = gr.Textbox(
-            label="HF access token (starts with hf_)",
-            placeholder="Paste a token with permission to call Inference Providers",
-            type="password",
-        )
-        gr.Markdown("Create/manage a token at https://huggingface.co/settings/tokens. Never share it with anyone.")
-    with gr.Tab("🖼️ Image to Video"):
-        image = gr.Image(type="pil", label="Upload an image")
-        image_prompt = gr.Textbox(
-            label="Motion prompt",
-            placeholder="Example: The camera slowly moves forward as the sports car drives through a cinematic city at night.",
-            lines=3,
-        )
-        image_model = gr.Textbox(
-            label="Model ID",
-            value="Lightricks/LTX-Video",
-            info="The selected model must be available through your Inference Provider.",
-        )
-        image_button = gr.Button("Generate Image Video", variant="primary")
-        image_output = gr.Video(label="Generated MP4")
-        image_status = gr.Textbox(label="Status", interactive=False)
-        image_button.click(
-            generate_image_video,
-            inputs=[image, image_prompt, token, image_model],
-            outputs=[image_output, image_status],
-        )
-    with gr.Tab("✍️ Text to Video"):
-        text_prompt = gr.Textbox(
-            label="Describe your video",
-            placeholder="A photorealistic luxury SUV driving along a mountain road at golden hour, cinematic camera movement, realistic lighting.",
-            lines=5,
-        )
-        text_model = gr.Textbox(
-            label="Model ID",
-            value="Lightricks/LTX-Video",
-            info="The selected model must support text-to-video through your Inference Provider.",
-        )
-        text_button = gr.Button("Generate Text Video", variant="primary")
-        text_output = gr.Video(label="Generated MP4")
-        text_status = gr.Textbox(label="Status", interactive=False)
-        text_button.click(
-            generate_text_video,
-            inputs=[text_prompt, token, text_model],
-            outputs=[text_output, text_status],
-        )
-    gr.Markdown(
-        "---\n"
-        "### Privacy & limits\n"
-        "The token is entered into this app session and is not written to a file by this code. "
-        "Generation is performed by the selected Hugging Face Inference Provider, not by this Space's CPU. "
-        "Provider availability, supported tasks, speed, and charges/free quotas can change."
-    )
-
-if __name__ == "__main__":
-    demo.queue().launch()
+st.divider()
+st.caption("MVP AI Video Studio · Provider availability and usage limits can change.")
